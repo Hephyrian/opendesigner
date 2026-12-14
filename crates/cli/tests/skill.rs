@@ -34,7 +34,8 @@ fn install_previews_by_default_then_writes_with_yes_and_uninstalls() {
     assert!(preview.status.success());
     let text = out(&preview);
     assert!(
-        text.contains(".claude/skills/opendesigner/SKILL.md"),
+        text.replace('\\', "/")
+            .contains(".claude/skills/opendesigner/SKILL.md"),
         "{text}"
     );
     assert!(text.contains("Nothing written"));

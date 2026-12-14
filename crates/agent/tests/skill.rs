@@ -18,7 +18,10 @@ fn snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
                 walk(base, &p, out);
             } else {
                 out.insert(
-                    p.strip_prefix(base).unwrap().display().to_string(),
+                    p.strip_prefix(base)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
                     fs::read(&p).unwrap(),
                 );
             }

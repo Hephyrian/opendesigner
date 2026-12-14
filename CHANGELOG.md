@@ -8,6 +8,17 @@ All notable changes to OpenDesigner are documented here.
 
 ## Unreleased
 
+### fix(app,agent,cli,code): Windows build, tests, `file:///` URLs, and desktop UX
+
+**Area:** `fix(app)`, `fix(agent)`, `fix(cli)`, `fix(code)`
+
+- **MSVC stack size.** Added `/STACK:8388608` for MSVC targets in `crates/cli/build.rs` and `crates/app/build.rs` so the 1 MB Windows default main-thread stack does not overflow in `opendesigner` CLI or editor builds.
+- **`file:///` URLs and QML paths.** Updated `preview::file_url` to format Windows drive paths as `file:///C:/...` (percent-encoding the rest), published `file_url` alongside `file` in memory and showcase JSON (`MemoryPanel`, `PreviewPanel`, `VariantsPanel`), and passed raw OS paths in `StartPanel` and `SelfTest` instead of concatenating `"file://"`.
+- **Windows tools and recipes.** Resolved `.exe`/`.cmd`/`.bat` shims in `od_agent::acp::AcpSession::start`, discovered `%LOCALAPPDATA%\Android\Sdk` and `.exe` binaries in `od_code::simulator`, generated PowerShell token recipes in `od_agent::connect` on Windows, set `windows_subsystem = "windows"` on release `opendesigner-app` builds, and switched QML shortcut hints (`Theme.qml`, `AppMenus.qml`, `CanvasToolbar.qml`, `main.qml`) to `Ctrl+`/`Shift+`/`Alt+`/`Del` off macOS.
+- **Cross-platform tests and CRLF.** Guarded Unix-only symlink tests and helpers (`inspect`, `batch`, `encode`), normalized `\` vs `/` path assertions (`device`, `skill`, `state`, `selftest`), handled Winsock early close on 413 in `tests/server.rs`, normalized CRLF in `od_agent::plugin::check`/`write`, added `USERPROFILE` and `QT_ASSUME_STDERR_HAS_CONSOLE=1` in `selftest.rs`, and regenerated the stale `0.0.2` plugin manifests and 3D golden PNGs.
+
+**Verified on Windows 11 x64 (MSVC 2022 + Qt 6.8.3):** `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings`, all core/render/media/store/code/agent/cli tests, `cargo clippy -p opendesigner-app --all-targets --locked -- -D warnings`, `cargo test -p opendesigner-app --locked` (including `SelfTest.qml`), and native GUI launch (`opendesigner-app.exe`). **Not verified:** Code Mode `tmux` runner on Windows (still unsupported), signed Windows installer (`package-windows.sh`), and `ffmpeg`-gated tests (no `ffmpeg` installed on test machine).
+
 ### fix(app): programs installed outside the system path are found from the Dock and the Finder
 
 **Area:** `fix(app)`

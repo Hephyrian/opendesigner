@@ -323,7 +323,11 @@ async fn the_users_mcp_servers_are_sent_with_the_session() {
         },
         McpServer {
             name: "plain".into(),
-            command: "/usr/local/bin/server".into(),
+            command: if cfg!(windows) {
+                r"C:\tools\server.exe".into()
+            } else {
+                "/usr/local/bin/server".into()
+            },
             args: Vec::new(),
             env: Vec::new(),
         },
@@ -343,13 +347,23 @@ async fn the_users_mcp_servers_are_sent_with_the_session() {
     assert_eq!(given[1]["name"], "minimax-mcp");
     // the program is sent as the path to the executable, as the ACP stdio transport wants
     let program = given[1]["command"].as_str().unwrap();
-    assert!(program.ends_with("npx"), "{program}");
+    assert!(
+        program.ends_with("npx") || program.ends_with("npx.cmd") || program.ends_with("npx.exe"),
+        "{program}"
+    );
     assert_eq!(given[1]["args"][0], "-y");
     assert_eq!(given[1]["args"][1], "minimax-mcp");
     assert_eq!(given[1]["env"][0]["name"], "MINIMAX_API_KEY");
     assert_eq!(given[1]["env"][0]["value"], "secret");
     assert_eq!(given[2]["name"], "plain");
-    assert_eq!(given[2]["command"], "/usr/local/bin/server");
+    assert_eq!(
+        given[2]["command"],
+        if cfg!(windows) {
+            r"C:\tools\server.exe"
+        } else {
+            "/usr/local/bin/server"
+        }
+    );
     assert_eq!(given[2]["args"].as_array().unwrap().len(), 0);
     assert_eq!(given[2]["env"].as_array().unwrap().len(), 0);
     session.shutdown().await;

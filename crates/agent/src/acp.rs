@@ -391,7 +391,8 @@ impl AcpSession {
         servers: &[McpServer],
         events: mpsc::UnboundedSender<ChatEvent>,
     ) -> Result<AcpSession, AgentError> {
-        let mut child = Command::new(&command.program)
+        let program = program_path(&command.program, &command.cwd);
+        let mut child = Command::new(&program)
             .args(&command.args)
             .current_dir(&command.cwd)
             .stdin(Stdio::piped())

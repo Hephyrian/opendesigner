@@ -2351,6 +2351,7 @@ fn memory_of(ws: &Workspace) -> Value {
                     "name": f.path.trim_start_matches("media/"),
                     "bytes": f.bytes,
                     "file": ws.media_path(&f.path).ok().map(|p| p.display().to_string()),
+                    "file_url": ws.media_path(&f.path).ok().map(|p| crate::preview::file_url(&p)),
                     "used": ws.session.document().pages.iter().any(|p| uses_image(&p.root, &f.path)),
                 })
             })
@@ -2969,10 +2970,13 @@ mod tests {
         assert_eq!(list[0]["name"], "shot.png");
         assert_eq!(list[0]["used"], false);
         assert!(
-            list[0]["file"]
+            std::path::Path::new(list[0]["file"].as_str().unwrap()).ends_with("media/shot.png")
+        );
+        assert!(
+            list[0]["file_url"]
                 .as_str()
                 .unwrap()
-                .ends_with("media/shot.png")
+                .starts_with("file:///")
         );
         s.create_node("frame", 0.0, 0.0, 100.0, 100.0).unwrap();
         s.import_image(&src, None).unwrap();
@@ -3622,6 +3626,7 @@ mod tests {
             claude["files"][0]
                 .as_str()
                 .unwrap()
+                .replace('\\', "/")
                 .contains(".claude/skills/opendesigner/")
         );
         let done = install_skill_in(home.path()).unwrap();
@@ -3704,27 +3709,27 @@ mod tests {
         } else {
             "mock_acp_agent"
         };
-        let path = exe
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("examples")
-            .join(name);
-        if !path.exists() {
-            let built = std::process::Command::new(env!("CARGO"))
-                .args([
-                    "build",
-                    "--example",
-                    "mock_acp_agent",
-                    "-p",
-                    "opendesigner-agent",
-                ])
-                .status()
-                .unwrap();
-            assert!(built.success());
+        let find = || {
+            exe.ancestors()
+                .take(6)
+                .map(|dir| dir.join("examples").join(name))
+                .find(|p| p.exists())
+        };
+        if let Some(path) = find() {
+            return path;
         }
-        path
+        let built = std::process::Command::new(env!("CARGO"))
+            .args([
+                "build",
+                "--example",
+                "mock_acp_agent",
+                "-p",
+                "opendesigner-agent",
+            ])
+            .status()
+            .unwrap();
+        assert!(built.success());
+        find().expect("mock_acp_agent built")
     }
 
     fn pump(

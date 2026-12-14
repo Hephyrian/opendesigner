@@ -129,7 +129,7 @@ pub fn check(root: &Path) -> Result<Vec<String>, AgentError> {
     for f in &files {
         match fs::read_to_string(root.join(&f.path)) {
             // a Windows checkout may have turned line feeds into CR LF
-            Ok(text) if text.replace("\r\n", "\n") == f.contents => {}
+            Ok(text) if text.replace("\r\n", "\n") == f.contents.replace("\r\n", "\n") => {}
             Ok(_) => problems.push(format!("differs: {}", f.path)),
             Err(_) => problems.push(format!("missing: {}", f.path)),
         }
@@ -160,7 +160,7 @@ pub fn write(root: &Path) -> Result<Vec<PathBuf>, AgentError> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| AgentError::io(parent, e))?;
         }
-        fs::write(&path, f.contents).map_err(|e| AgentError::io(&path, e))?;
+        fs::write(&path, f.contents.replace("\r\n", "\n")).map_err(|e| AgentError::io(&path, e))?;
         written.push(path);
     }
     Ok(written)
