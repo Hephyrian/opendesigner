@@ -75,6 +75,15 @@ pub fn recipes(url: &str, token_file: &str) -> Vec<Recipe> {
             checked: "Gemini CLI 0.38.2 wrote the entry; a connection was not tried (`gemini mcp list` printed nothing and it was not signed in).",
         },
         Recipe {
+            id: "antigravity",
+            label: "Antigravity CLI",
+            place: "Run once in a terminal (writes ~/.gemini/config/mcp_config.json with the token)",
+            text: format!(
+                "agy mcp add --type http --header \"Authorization: Bearer {read_token}\" opendesigner {url}"
+            ),
+            checked: "Antigravity CLI 1.5.26: verified `agy mcp add --help` flag order (flags before name) and `agy acp` v1 handshake (`mcpCapabilities.http: true`); a full model turn was not run.",
+        },
+        Recipe {
             id: "opencode",
             label: "opencode",
             place: "Save as opencode.json in your project, or merge into ~/.config/opencode/opencode.json",
@@ -118,7 +127,7 @@ mod tests {
     #[test]
     fn every_recipe_names_the_server_and_none_holds_the_token() {
         let all = recipes(URL, FILE);
-        assert_eq!(all.len(), 7);
+        assert_eq!(all.len(), 8);
         for r in &all {
             assert!(r.text.contains(URL), "{} lacks the url", r.id);
             assert!(
@@ -144,5 +153,31 @@ mod tests {
         let all = recipes(URL, FILE);
         let claude = all.iter().find(|r| r.id == "claude-code").unwrap();
         assert!(claude.text.contains(r"'/home/u/it'\''s here/mcp-token'"));
+    }
+
+    #[test]
+    fn antigravity_recipe_places_flags_before_server_name_and_quotes_token_path() {
+        let all = recipes(URL, FILE);
+        for id in [
+            "omp",
+            "claude-code",
+            "codex",
+            "gemini",
+            "antigravity",
+            "opencode",
+            "cursor",
+            "other",
+        ] {
+            assert!(all.iter().any(|r| r.id == id), "missing recipe {id}");
+        }
+        let agy = all.iter().find(|r| r.id == "antigravity").unwrap();
+        assert_eq!(agy.label, "Antigravity CLI");
+        assert!(agy.text.starts_with("agy mcp add --type http --header "));
+        let name_pos = agy.text.find(" opendesigner ").expect("server name");
+        let type_pos = agy.text.find("--type http").expect("--type flag");
+        let header_pos = agy.text.find("--header ").expect("--header flag");
+        assert!(type_pos < name_pos && header_pos < name_pos);
+        assert!(agy.text.ends_with(URL));
+        assert!(agy.text.contains(r"'/home/u/it'\''s here/mcp-token'"));
     }
 }

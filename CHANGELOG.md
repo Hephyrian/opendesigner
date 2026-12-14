@@ -8,6 +8,18 @@ All notable changes to OpenDesigner are documented here.
 
 ## Unreleased
 
+### feat(agent,app,cli): add Antigravity CLI support
+
+**Area:** `feat(agent)`, `feat(app)`, `feat(cli)`, `docs(wiki)`
+
+- **MCP connect recipe (`od_agent::connect`).** Added `antigravity` (`Antigravity CLI`) recipe generating `agy mcp add --type http --header "Authorization: Bearer $(cat '<token_file>')" opendesigner <url>` (flags placed before `<name>` per `agy mcp add` rules), surfaced in the Connect tab and `opendesigner serve-mcp --agent antigravity`.
+- **Skill installer (`od_agent::skill`).** Added the `antigravity` target pointing to `~/.gemini/config/skills/opendesigner/` (detected via `.gemini/antigravity`, `.gemini/antigravity-cli` or `.gemini/config`), with unit and CLI integration tests covering detection, preview, isolation, idempotency, foreign-folder refusal and uninstall.
+- **Native plugin manifest (`od_agent::plugin`).** Added `plugins/opendesigner/.antigravity-plugin/plugin.json` to `package-plugin` and regenerated the committed plugin bundle.
+- **In-app chat ACP preset (`opendesigner-app`).** Added the `Antigravity CLI` (`agy acp`) preset in `crates/app/src/chat.rs`.
+- **Docs.** Updated `docs/wiki/agent-integration.md`, `plugins/opendesigner/README.md` and `README.md`.
+
+**Not verified:** `opendesigner-app` Qt 6 build/tests locally (Qt 6 is not installed on this machine), `cargo deny check` (`cargo-deny` not installed in WSL), and a full authenticated model turn through `agy`.
+
 ### fix(app): programs installed outside the system path are found from the Dock and the Finder
 
 **Area:** `fix(app)`

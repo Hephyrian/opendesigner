@@ -103,8 +103,8 @@ struct Preset {
     needs: &'static [&'static str],
 }
 
-/// Agents that speak ACP, most direct first. `omp`, `gemini` and `opencode` serve it themselves;
-/// the other two run through the adapters their vendors publish.
+/// Agents that speak ACP, most direct first. `omp`, `gemini`, `agy` and `opencode` serve it
+/// themselves; the other two run through the adapters their vendors publish.
 const PRESETS: &[Preset] = &[
     Preset {
         label: "omp",
@@ -125,6 +125,11 @@ const PRESETS: &[Preset] = &[
         label: "Gemini CLI",
         command: "gemini --acp",
         needs: &["gemini"],
+    },
+    Preset {
+        label: "Antigravity CLI",
+        command: "agy acp",
+        needs: &["agy"],
     },
     Preset {
         label: "opencode",
@@ -735,6 +740,34 @@ mod tests {
         assert_eq!(
             split_command("agent | rm $HOME").unwrap().1,
             ["|", "rm", "$HOME"]
+        );
+    }
+
+    #[test]
+    fn presets_include_antigravity_cli_and_existing_agents() {
+        let rows: Vec<Value> = serde_json::from_str(&presets_json()).unwrap();
+        for label in [
+            "omp",
+            "Claude Code",
+            "Codex",
+            "Gemini CLI",
+            "Antigravity CLI",
+            "opencode",
+            "Other",
+        ] {
+            assert!(
+                rows.iter().any(|r| r["label"] == label),
+                "missing preset {label}"
+            );
+        }
+        let agy = rows
+            .iter()
+            .find(|r| r["label"] == "Antigravity CLI")
+            .unwrap();
+        assert_eq!(agy["command"], "agy acp");
+        assert_eq!(
+            split_command("agy acp").unwrap(),
+            ("agy".to_string(), vec!["acp".to_string()])
         );
     }
 

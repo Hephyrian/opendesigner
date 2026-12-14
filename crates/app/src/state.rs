@@ -3526,7 +3526,9 @@ mod tests {
         assert!(s.snapshot().mcp_running);
         let recipes = s.connect_recipes();
         assert!(
-            recipes.contains("claude mcp add") && recipes.contains(&url),
+            recipes.contains("claude mcp add")
+                && recipes.contains("agy mcp add")
+                && recipes.contains(&url),
             "{recipes}"
         );
         assert!(
