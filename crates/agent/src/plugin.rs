@@ -1,5 +1,5 @@
-//! The agent plugin: the generated Agent Skill and the manifests that let Claude Code and Codex
-//! install it from a marketplace (`docs/wiki/agent-integration.md#agent-plugin`).
+//! The agent plugin: the generated Agent Skill and the manifests that let Claude Code, Codex
+//! and Antigravity install it from a marketplace (`docs/wiki/agent-integration.md#agent-plugin`).
 //!
 //! The plugin carries the skill only (AGENTS.md invariant 6): no MCP endpoint, no token, no hooks,
 //! nothing that edits an agent's configuration. Connecting the editor's MCP server stays the
@@ -68,6 +68,13 @@ fn codex_manifest() -> PluginFile {
     )
 }
 
+fn antigravity_manifest() -> PluginFile {
+    json_file(
+        format!("{PLUGIN_DIR}/.antigravity-plugin/plugin.json"),
+        &Value::Object(common()),
+    )
+}
+
 fn marketplace() -> PluginFile {
     json_file(
         MARKETPLACE_PATH.to_string(),
@@ -89,7 +96,12 @@ fn marketplace() -> PluginFile {
 /// Every generated file of the plugin: the manifests and the skill, relative to the repository
 /// root. `PLUGIN_DIR/README.md` is hand-written and is not generated.
 pub fn generate() -> Vec<PluginFile> {
-    let mut files = vec![marketplace(), claude_manifest(), codex_manifest()];
+    let mut files = vec![
+        marketplace(),
+        claude_manifest(),
+        codex_manifest(),
+        antigravity_manifest(),
+    ];
     files.extend(skill::generate().into_iter().map(|f| PluginFile {
         path: format!("{}/{}", skill_dir(), f.path),
         contents: f.contents,
@@ -217,6 +229,11 @@ mod tests {
             generate()
                 .iter()
                 .any(|f| f.path.ends_with("skills/opendesigner/SKILL.md"))
+        );
+        assert!(
+            generate()
+                .iter()
+                .any(|f| f.path == "plugins/opendesigner/.antigravity-plugin/plugin.json")
         );
     }
 

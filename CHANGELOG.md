@@ -19,6 +19,18 @@ All notable changes to OpenDesigner are documented here.
 
 **Verified on Windows 11 x64 (MSVC 2022 + Qt 6.8.3):** `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings`, all core/render/media/store/code/agent/cli tests, `cargo clippy -p opendesigner-app --all-targets --locked -- -D warnings`, `cargo test -p opendesigner-app --locked` (including `SelfTest.qml`), and native GUI launch (`opendesigner-app.exe`). **Not verified:** Code Mode `tmux` runner on Windows (still unsupported), signed Windows installer (`package-windows.sh`), and `ffmpeg`-gated tests (no `ffmpeg` installed on test machine).
 
+### feat(agent,app,cli): add Antigravity CLI support
+
+**Area:** `feat(agent)`, `feat(app)`, `feat(cli)`, `docs(wiki)`
+
+- **MCP connect recipe (`od_agent::connect`).** Added `antigravity` (`Antigravity CLI`) recipe generating `agy mcp add --type http --header "Authorization: Bearer $(cat '<token_file>')" opendesigner <url>` (flags placed before `<name>` per `agy mcp add` rules), surfaced in the Connect tab and `opendesigner serve-mcp --agent antigravity`.
+- **Skill installer (`od_agent::skill`).** Added the `antigravity` target pointing to `~/.gemini/config/skills/opendesigner/` (detected via `.gemini/antigravity`, `.gemini/antigravity-cli` or `.gemini/config`), with unit and CLI integration tests covering detection, preview, isolation, idempotency, foreign-folder refusal and uninstall.
+- **Native plugin manifest (`od_agent::plugin`).** Added `plugins/opendesigner/.antigravity-plugin/plugin.json` to `package-plugin` and regenerated the committed plugin bundle.
+- **In-app chat ACP preset (`opendesigner-app`).** Added the `Antigravity CLI` (`agy acp`) preset in `crates/app/src/chat.rs`.
+- **Docs.** Updated `docs/wiki/agent-integration.md`, `plugins/opendesigner/README.md` and `README.md`.
+
+**Not verified:** `opendesigner-app` Qt 6 build/tests locally (Qt 6 is not installed on this machine), `cargo deny check` (`cargo-deny` not installed in WSL), and a full authenticated model turn through `agy`.
+
 ### fix(app): programs installed outside the system path are found from the Dock and the Finder
 
 **Area:** `fix(app)`
