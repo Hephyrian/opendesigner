@@ -8,6 +8,12 @@ All notable changes to OpenDesigner are documented here.
 
 ## Unreleased
 
+### fix(app): prevent stale ACP session events from disconnecting a new chat session
+
+**Area:** `fix(app)`
+
+- **Session generation gating (`crates/app/src/chat.rs`).** Tagged `ChatInput` with a session generation counter incremented on `Chat::stop()`/`Chat::start()`, ignoring late `Exited`/`Failed`/`Started` inputs from superseded sessions (and shutting down late-starting orphaned sessions) so switching workspaces or reconnecting never wipes `events` while showing `Connected`.
+
 ### feat(agent,app): rich ACP activity trace, expandable tool cards, and thinking cards
 
 **Area:** `feat(agent)`, `feat(app)`, `docs(wiki)`

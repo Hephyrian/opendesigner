@@ -11,11 +11,32 @@ use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
-/// What reaches the editor from the connection.
-pub enum ChatInput {
-    /// The agent finished starting (or failed to).
+enum ChatInputKind {
     Started(Result<AcpSession, String>),
     Event(ChatEvent),
+}
+
+/// What reaches the editor from the connection, tagged with the session generation that sent it
+/// so stale shut-down events from a previous session never corrupt a newer one.
+pub struct ChatInput {
+    generation: u64,
+    kind: ChatInputKind,
+}
+
+impl ChatInput {
+    fn started(generation: u64, result: Result<AcpSession, String>) -> Self {
+        Self {
+            generation,
+            kind: ChatInputKind::Started(result),
+        }
+    }
+
+    fn event(generation: u64, event: ChatEvent) -> Self {
+        Self {
+            generation,
+            kind: ChatInputKind::Event(event),
+        }
+    }
 }
 
 pub type ChatHook = Arc<dyn Fn(ChatInput) + Send + Sync>;
@@ -93,6 +114,8 @@ pub struct Chat {
     commands: Vec<od_agent::acp::SlashCommand>,
     /// The MCP servers the user added, which the agent may call as well.
     servers: Vec<McpServer>,
+    /// Incremented on every `stop()` / `start()` so stale async tasks/events are ignored.
+    generation: u64,
 }
 
 /// A coding agent the chat knows how to start.
@@ -298,6 +321,7 @@ impl Chat {
             config: Vec::new(),
             commands: Vec::new(),
             servers: Vec::new(),
+            generation: 0,
         })
     }
 
@@ -326,26 +350,24 @@ impl Chat {
         self.permission = None;
         self.plan.clear();
         self.first_prompt = true;
-        self.waiting_prompt = None;
-        self.wanted.clear();
-        self.queued.clear();
         self.config.clear();
         self.commands.clear();
         self.servers = servers.clone();
         self.status = Status::Starting;
+        let generation = self.generation;
         let (tx, mut rx) = mpsc::unbounded_channel::<ChatEvent>();
         self.events = Some(tx.clone());
         let forward = Arc::clone(&hook);
         self.runtime.spawn(async move {
             while let Some(event) = rx.recv().await {
-                forward(ChatInput::Event(event));
+                forward(ChatInput::event(generation, event));
             }
         });
         self.runtime.spawn(async move {
             let started = AcpSession::start(&command, &mcp, &servers, tx)
                 .await
                 .map_err(|e| e.to_string());
-            hook(ChatInput::Started(started));
+            hook(ChatInput::started(generation, started));
         });
     }
 
@@ -503,18 +525,32 @@ impl Chat {
     }
 
     pub fn stop(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         if let Some(session) = self.session.take() {
             self.runtime.spawn(async move { session.shutdown().await });
         }
         self.events = None;
         self.permission = None;
+        self.waiting_prompt = None;
+        self.wanted.clear();
+        self.queued.clear();
         self.status = Status::Off;
     }
 
     /// Folds something the connection reported into the conversation.
     pub fn apply(&mut self, input: ChatInput) {
-        match input {
-            ChatInput::Started(Ok(session)) => {
+        if input.generation != self.generation {
+            if let ChatInputKind::Started(Ok(session)) = input.kind {
+                self.runtime.spawn(async move { session.shutdown().await });
+            }
+            return;
+        }
+        match input.kind {
+            ChatInputKind::Started(Ok(session)) => {
+                if self.status != Status::Starting || self.events.is_none() {
+                    self.runtime.spawn(async move { session.shutdown().await });
+                    return;
+                }
                 self.session = Some(Arc::new(session));
                 self.status = Status::Ready;
                 self.apply_wanted();
@@ -546,12 +582,12 @@ impl Chat {
                     }
                 }
             }
-            ChatInput::Started(Err(message)) => {
+            ChatInputKind::Started(Err(message)) => {
                 self.status = Status::Off;
                 self.events = None;
                 self.push(json!({"role": "error", "text": message}));
             }
-            ChatInput::Event(event) => self.event(event),
+            ChatInputKind::Event(event) => self.event(event),
         }
     }
 
@@ -914,15 +950,18 @@ mod tests {
             status: status.into(),
             priority: "medium".into(),
         };
-        c.apply(ChatInput::Event(ChatEvent::Plan(vec![
-            entry("Look", "in_progress"),
-            entry("Change", "pending"),
-        ])));
+        c.apply(ChatInput::event(
+            c.generation,
+            ChatEvent::Plan(vec![
+                entry("Look", "in_progress"),
+                entry("Change", "pending"),
+            ]),
+        ));
         assert_eq!(c.view()["plan"].as_array().map(Vec::len), Some(2));
-        c.apply(ChatInput::Event(ChatEvent::Plan(vec![entry(
-            "Look",
-            "completed",
-        )])));
+        c.apply(ChatInput::event(
+            c.generation,
+            ChatEvent::Plan(vec![entry("Look", "completed")]),
+        ));
         let v = c.view();
         assert_eq!(v["plan"][0]["status"], "completed");
         assert_eq!(
@@ -940,33 +979,51 @@ mod tests {
     fn streamed_text_joins_tool_calls_update_in_place_and_turns_return_to_ready() {
         let mut c = chat();
         c.status = Status::Busy;
-        c.apply(ChatInput::Event(ChatEvent::Thought("hm".into())));
+        c.apply(ChatInput::event(
+            c.generation,
+            ChatEvent::Thought("hm".into()),
+        ));
         assert_eq!(c.view()["activity"], "Thinking…");
-        c.apply(ChatInput::Event(ChatEvent::Text("Hel".into())));
-        c.apply(ChatInput::Event(ChatEvent::Text("lo".into())));
+        c.apply(ChatInput::event(
+            c.generation,
+            ChatEvent::Text("Hel".into()),
+        ));
+        c.apply(ChatInput::event(c.generation, ChatEvent::Text("lo".into())));
         assert_eq!(c.view()["activity"], "Writing response…");
-        c.apply(ChatInput::Event(ChatEvent::ToolCall {
-            id: "t1".into(),
-            title: "get_guidance".into(),
-            kind: "read".into(),
-            status: "pending".into(),
-            input: r#"{"include": "selection"}"#.into(),
-            output: String::new(),
-            locations: vec!["opendesigner/od.toml:1".into()],
-        }));
+        c.apply(ChatInput::event(
+            c.generation,
+            ChatEvent::ToolCall {
+                id: "t1".into(),
+                title: "get_guidance".into(),
+                kind: "read".into(),
+                status: "pending".into(),
+                input: r#"{"include": "selection"}"#.into(),
+                output: String::new(),
+                locations: vec!["opendesigner/od.toml:1".into()],
+            },
+        ));
         assert_eq!(c.view()["activity"], "Running: get_guidance");
         assert_eq!(c.view()["turn_stats"]["tools_running"], 1);
-        c.apply(ChatInput::Event(ChatEvent::ToolUpdate {
-            id: "t1".into(),
-            title: None,
-            kind: None,
-            status: Some("completed".into()),
-            input: None,
-            output: Some("frame hero selected".into()),
-            locations: None,
-        }));
-        c.apply(ChatInput::Event(ChatEvent::Text("Done.".into())));
-        c.apply(ChatInput::Event(ChatEvent::TurnEnded("end_turn".into())));
+        c.apply(ChatInput::event(
+            c.generation,
+            ChatEvent::ToolUpdate {
+                id: "t1".into(),
+                title: None,
+                kind: None,
+                status: Some("completed".into()),
+                input: None,
+                output: Some("frame hero selected".into()),
+                locations: None,
+            },
+        ));
+        c.apply(ChatInput::event(
+            c.generation,
+            ChatEvent::Text("Done.".into()),
+        ));
+        c.apply(ChatInput::event(
+            c.generation,
+            ChatEvent::TurnEnded("end_turn".into()),
+        ));
         let v = c.view();
         assert_eq!(v["status"], "ready");
         assert_eq!(v["activity"], "");
@@ -998,25 +1055,31 @@ mod tests {
         let mut c = chat();
         c.push(json!({"role": "user", "text": "go"}));
         c.status = Status::Busy;
-        c.apply(ChatInput::Event(ChatEvent::ToolUpdate {
-            id: "u1".into(),
-            title: Some("Read file".into()),
-            kind: Some("read".into()),
-            status: Some("in_progress".into()),
-            input: Some("SKILL.md".into()),
-            output: None,
-            locations: Some(vec!["SKILL.md".into()]),
-        }));
+        c.apply(ChatInput::event(
+            c.generation,
+            ChatEvent::ToolUpdate {
+                id: "u1".into(),
+                title: Some("Read file".into()),
+                kind: Some("read".into()),
+                status: Some("in_progress".into()),
+                input: Some("SKILL.md".into()),
+                output: None,
+                locations: Some(vec!["SKILL.md".into()]),
+            },
+        ));
         assert_eq!(c.view()["activity"], "Running: Read file");
-        c.apply(ChatInput::Event(ChatEvent::ToolUpdate {
-            id: "u1".into(),
-            title: None,
-            kind: None,
-            status: Some("completed".into()),
-            input: None,
-            output: Some("ok".into()),
-            locations: None,
-        }));
+        c.apply(ChatInput::event(
+            c.generation,
+            ChatEvent::ToolUpdate {
+                id: "u1".into(),
+                title: None,
+                kind: None,
+                status: Some("completed".into()),
+                input: None,
+                output: Some("ok".into()),
+                locations: None,
+            },
+        ));
         let msg = &c.view()["messages"][1];
         assert_eq!(msg["title"], "Read file");
         assert_eq!(msg["input"], "SKILL.md");
@@ -1029,15 +1092,18 @@ mod tests {
     fn a_permission_request_waits_for_the_user_and_failures_are_shown() {
         let mut c = chat();
         c.status = Status::Busy;
-        c.apply(ChatInput::Event(ChatEvent::Permission {
-            request: 7,
-            title: "Run a command".into(),
-            options: vec![PermissionOption {
-                id: "yes".into(),
-                name: "Allow".into(),
-                kind: "allow_once".into(),
-            }],
-        }));
+        c.apply(ChatInput::event(
+            c.generation,
+            ChatEvent::Permission {
+                request: 7,
+                title: "Run a command".into(),
+                options: vec![PermissionOption {
+                    id: "yes".into(),
+                    name: "Allow".into(),
+                    kind: "allow_once".into(),
+                }],
+            },
+        ));
         let v = c.view();
         assert_eq!(v["permission"]["request"], "7");
         assert_eq!(v["permission"]["options"][0]["id"], "yes");
@@ -1047,7 +1113,10 @@ mod tests {
         );
         assert_eq!(c.view()["queued"], 1);
 
-        c.apply(ChatInput::Event(ChatEvent::Failed("rate limited".into())));
+        c.apply(ChatInput::event(
+            c.generation,
+            ChatEvent::Failed("rate limited".into()),
+        ));
         let v = c.view();
         assert_eq!(v["status"], "ready");
         assert!(v["permission"].is_null());
@@ -1059,7 +1128,10 @@ mod tests {
                 .any(|m| m["role"] == "error")
         );
 
-        c.apply(ChatInput::Event(ChatEvent::Exited("exit status: 1".into())));
+        c.apply(ChatInput::event(
+            c.generation,
+            ChatEvent::Exited("exit status: 1".into()),
+        ));
         assert_eq!(c.view()["status"], "off");
         assert!(
             c.send("hello?").is_err(),
@@ -1094,7 +1166,10 @@ mod tests {
     fn a_failed_start_leaves_the_chat_off_with_the_reason() {
         let mut c = chat();
         c.status = Status::Starting;
-        c.apply(ChatInput::Started(Err("cannot start \"x\"".into())));
+        c.apply(ChatInput::started(
+            c.generation,
+            Err("cannot start \"x\"".into()),
+        ));
         let v = c.view();
         assert_eq!(v["status"], "off");
         assert!(
@@ -1103,6 +1178,35 @@ mod tests {
                 .unwrap()
                 .contains("cannot start")
         );
+    }
+
+    #[test]
+    fn stale_exit_from_previous_session_does_not_clear_new_session_events() {
+        let mut c = chat();
+        c.stop();
+        assert_eq!(c.generation, 1);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        c.events = Some(tx);
+        c.status = Status::Starting;
+
+        c.apply(ChatInput::event(
+            0,
+            ChatEvent::Exited("exit status: 1".into()),
+        ));
+
+        assert_eq!(c.view()["status"], "starting");
+        assert!(c.view()["messages"].as_array().unwrap().is_empty());
+        assert!(c.events.is_some());
+    }
+
+    #[test]
+    fn stale_started_error_after_stop_is_ignored() {
+        let mut c = chat();
+        let old_gen = c.generation;
+        c.stop();
+        c.apply(ChatInput::started(old_gen, Err("late failure".into())));
+        assert_eq!(c.view()["status"], "off");
+        assert!(c.view()["messages"].as_array().unwrap().is_empty());
     }
 
     #[test]
