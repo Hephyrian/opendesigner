@@ -36,6 +36,8 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(240);
 const STDERR_LINES: usize = 40;
 /// Longest line read from the agent (a guard against an agent that never ends one).
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_TOOL_DETAIL_CHARS: usize = 4000;
+const MAX_TOOL_LOCATIONS: usize = 20;
 
 /// What to start and where.
 #[derive(Debug, Clone)]
@@ -120,12 +122,20 @@ pub enum ChatEvent {
     ToolCall {
         id: String,
         title: String,
+        kind: String,
         status: String,
+        input: String,
+        output: String,
+        locations: Vec<String>,
     },
     ToolUpdate {
         id: String,
         title: Option<String>,
+        kind: Option<String>,
         status: Option<String>,
+        input: Option<String>,
+        output: Option<String>,
+        locations: Option<Vec<String>>,
     },
     /// The agent wants permission; answer with [`AcpSession::answer_permission`].
     /// The agent's whole plan as it stands; each one replaces the last.
@@ -300,6 +310,83 @@ fn text_of(content: &Value) -> Option<String> {
         .flatten()
 }
 
+fn truncate_chars(s: &str, max: usize) -> String {
+    let trimmed = s.trim();
+    let count = trimmed.chars().count();
+    if count <= max {
+        trimmed.to_string()
+    } else {
+        let head: String = trimmed.chars().take(max).collect();
+        format!("{head}\n… (truncated)")
+    }
+}
+
+fn format_raw(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::String(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| truncate_chars(trimmed, MAX_TOOL_DETAIL_CHARS))
+        }
+        Value::Object(map) if map.is_empty() => None,
+        Value::Array(items) if items.is_empty() => None,
+        other => serde_json::to_string_pretty(other)
+            .ok()
+            .map(|s| truncate_chars(&s, MAX_TOOL_DETAIL_CHARS)),
+    }
+}
+
+fn format_tool_content(content: &Value) -> Option<String> {
+    let items = content.as_array()?;
+    let parts: Vec<String> = items
+        .iter()
+        .filter_map(|item| match item["type"].as_str() {
+            Some("content") => text_of(&item["content"]),
+            Some("text") => item["text"].as_str().map(str::to_string),
+            Some("diff") => {
+                let path = item["path"].as_str().unwrap_or("").trim();
+                let new_text = item["newText"].as_str().unwrap_or("").trim();
+                match (path.is_empty(), new_text.is_empty()) {
+                    (false, false) => Some(format!("diff {path}\n{new_text}")),
+                    (false, true) => Some(format!("diff {path}")),
+                    (true, false) => Some(new_text.to_string()),
+                    (true, true) => None,
+                }
+            }
+            Some("terminal") => item["terminalId"]
+                .as_str()
+                .map(|id| format!("terminal {id}")),
+            _ => None,
+        })
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    (!parts.is_empty()).then(|| truncate_chars(&parts.join("\n"), MAX_TOOL_DETAIL_CHARS))
+}
+
+fn format_tool_output(update: &Value) -> Option<String> {
+    format_tool_content(&update["content"]).or_else(|| format_raw(&update["rawOutput"]))
+}
+
+fn locations_of(update: &Value) -> Option<Vec<String>> {
+    let items = update["locations"].as_array()?;
+    let locs: Vec<String> = items
+        .iter()
+        .filter_map(|loc| {
+            let path = loc["path"].as_str()?.trim();
+            if path.is_empty() {
+                return None;
+            }
+            match loc["line"].as_u64() {
+                Some(line) => Some(format!("{path}:{line}")),
+                None => Some(path.to_string()),
+            }
+        })
+        .take(MAX_TOOL_LOCATIONS)
+        .collect();
+    (!locs.is_empty()).then_some(locs)
+}
+
 fn event_for(update: &Value) -> Option<ChatEvent> {
     match update["sessionUpdate"].as_str()? {
         "agent_message_chunk" => text_of(&update["content"]).map(ChatEvent::Text),
@@ -307,12 +394,20 @@ fn event_for(update: &Value) -> Option<ChatEvent> {
         "tool_call" => Some(ChatEvent::ToolCall {
             id: update["toolCallId"].as_str()?.to_string(),
             title: update["title"].as_str().unwrap_or("tool call").to_string(),
+            kind: update["kind"].as_str().unwrap_or("").to_string(),
             status: update["status"].as_str().unwrap_or("pending").to_string(),
+            input: format_raw(&update["rawInput"]).unwrap_or_default(),
+            output: format_tool_output(update).unwrap_or_default(),
+            locations: locations_of(update).unwrap_or_default(),
         }),
         "tool_call_update" => Some(ChatEvent::ToolUpdate {
             id: update["toolCallId"].as_str()?.to_string(),
             title: update["title"].as_str().map(str::to_string),
+            kind: update["kind"].as_str().map(str::to_string),
             status: update["status"].as_str().map(str::to_string),
+            input: format_raw(&update["rawInput"]),
+            output: format_tool_output(update),
+            locations: locations_of(update),
         }),
         "plan" => Some(ChatEvent::Plan(
             update["entries"]
@@ -770,5 +865,78 @@ fn handle_message(
             let _ = out.send(reply.to_string());
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_call_extracts_kind_input_locations_and_truncates_long_details() {
+        let long_text = "x".repeat(MAX_TOOL_DETAIL_CHARS + 50);
+        let update = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "tc-1",
+            "title": "Edit scene",
+            "kind": "edit",
+            "status": "in_progress",
+            "rawInput": {"node": "hero", "note": long_text},
+            "content": [
+                {"type": "content", "content": {"type": "text", "text": "applied"}},
+                {"type": "diff", "path": "opendesigner/od.toml", "newText": "title = 'Hi'"}
+            ],
+            "locations": [
+                {"path": "opendesigner/od.toml", "line": 12},
+                {"path": "README.md"}
+            ]
+        });
+        let Some(ChatEvent::ToolCall {
+            id,
+            title,
+            kind,
+            status,
+            input,
+            output,
+            locations,
+        }) = event_for(&update)
+        else {
+            panic!("expected ToolCall");
+        };
+        assert_eq!(id, "tc-1");
+        assert_eq!(title, "Edit scene");
+        assert_eq!(kind, "edit");
+        assert_eq!(status, "in_progress");
+        assert!(input.ends_with("… (truncated)"));
+        assert!(input.chars().count() <= MAX_TOOL_DETAIL_CHARS + 20);
+        assert_eq!(output, "applied\ndiff opendesigner/od.toml\ntitle = 'Hi'");
+        assert_eq!(locations, ["opendesigner/od.toml:12", "README.md"]);
+    }
+
+    #[test]
+    fn tool_update_falls_back_to_raw_output_and_ignores_empty_raw_input() {
+        let update = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "tc-2",
+            "status": "completed",
+            "rawInput": {},
+            "rawOutput": {"exitCode": 0, "stdout": "ok"}
+        });
+        let Some(ChatEvent::ToolUpdate {
+            id,
+            status,
+            input,
+            output,
+            ..
+        }) = event_for(&update)
+        else {
+            panic!("expected ToolUpdate");
+        };
+        assert_eq!(id, "tc-2");
+        assert_eq!(status.as_deref(), Some("completed"));
+        assert_eq!(input, None);
+        let output = output.expect("rawOutput fallback");
+        assert!(output.contains("\"exitCode\": 0"));
+        assert!(output.contains("\"stdout\": \"ok\""));
     }
 }

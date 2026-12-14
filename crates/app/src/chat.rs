@@ -565,22 +565,70 @@ impl Chat {
                     .map(|e| json!({"content": e.content, "status": e.status, "priority": e.priority}))
                     .collect();
             }
-            ChatEvent::ToolCall { id, title, status } => {
-                self.push(json!({"role": "tool", "id": id, "title": title, "status": status}));
+            ChatEvent::ToolCall {
+                id,
+                title,
+                kind,
+                status,
+                input,
+                output,
+                locations,
+            } => {
+                self.push(json!({
+                    "role": "tool",
+                    "id": id,
+                    "title": title,
+                    "kind": kind,
+                    "status": status,
+                    "input": input,
+                    "output": output,
+                    "locations": locations,
+                }));
             }
-            ChatEvent::ToolUpdate { id, title, status } => {
+            ChatEvent::ToolUpdate {
+                id,
+                title,
+                kind,
+                status,
+                input,
+                output,
+                locations,
+            } => {
                 if let Some(m) = self
                     .messages
                     .iter_mut()
                     .rev()
                     .find(|m| m["role"] == "tool" && m["id"] == id.as_str())
                 {
-                    if let Some(t) = title {
+                    if let Some(t) = title.filter(|s| !s.is_empty()) {
                         m["title"] = json!(t);
+                    }
+                    if let Some(k) = kind.filter(|s| !s.is_empty()) {
+                        m["kind"] = json!(k);
                     }
                     if let Some(s) = status {
                         m["status"] = json!(s);
                     }
+                    if let Some(i) = input.filter(|s| !s.is_empty()) {
+                        m["input"] = json!(i);
+                    }
+                    if let Some(o) = output.filter(|s| !s.is_empty()) {
+                        m["output"] = json!(o);
+                    }
+                    if let Some(l) = locations.filter(|v| !v.is_empty()) {
+                        m["locations"] = json!(l);
+                    }
+                } else {
+                    self.push(json!({
+                        "role": "tool",
+                        "id": id,
+                        "title": title.unwrap_or_else(|| "tool call".into()),
+                        "kind": kind.unwrap_or_default(),
+                        "status": status.unwrap_or_else(|| "in_progress".into()),
+                        "input": input.unwrap_or_default(),
+                        "output": output.unwrap_or_default(),
+                        "locations": locations.unwrap_or_default(),
+                    }));
                 }
             }
             ChatEvent::Permission {
@@ -668,14 +716,84 @@ impl Chat {
         self.push(json!({"role": role, "text": text}));
     }
 
+    /// Live summary of the current turn (since the last user message).
+    fn turn_summary(&self) -> (String, Value) {
+        let start = self
+            .messages
+            .iter()
+            .rposition(|m| m["role"] == "user" && m["queued"] != true)
+            .map_or(0, |i| i + 1);
+        let turn = &self.messages[start..];
+        let mut tools_total = 0usize;
+        let mut tools_done = 0usize;
+        let mut tools_running = 0usize;
+        let mut thoughts = 0usize;
+        let mut active_tool: Option<&str> = None;
+
+        for m in turn {
+            match m["role"].as_str() {
+                Some("thought") => thoughts += 1,
+                Some("tool") => {
+                    tools_total += 1;
+                    match m["status"].as_str().unwrap_or("") {
+                        "completed" | "failed" => tools_done += 1,
+                        _ => {
+                            tools_running += 1;
+                            if let Some(title) = m["title"].as_str().filter(|t| !t.is_empty()) {
+                                active_tool = Some(title);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let activity = if self.status != Status::Busy {
+            String::new()
+        } else if let Some(title) = active_tool {
+            format!("Running: {title}")
+        } else {
+            match turn.last().and_then(|m| m["role"].as_str()) {
+                Some("thought") => "Thinking…".into(),
+                Some("agent") => "Writing response…".into(),
+                _ => "The agent is working…".into(),
+            }
+        };
+
+        (
+            activity,
+            json!({
+                "tools_total": tools_total,
+                "tools_done": tools_done,
+                "tools_running": tools_running,
+                "thoughts": thoughts,
+            }),
+        )
+    }
+
     /// What the panel shows before any chat was started.
     pub fn idle_view() -> Value {
-        json!({"status": "off", "messages": [], "permission": null, "plan": [], "auto_allow": false, "queued": 0, "config": [], "commands": []})
+        json!({
+            "status": "off",
+            "activity": "",
+            "turn_stats": {"tools_total": 0, "tools_done": 0, "tools_running": 0, "thoughts": 0},
+            "messages": [],
+            "permission": null,
+            "plan": [],
+            "auto_allow": false,
+            "queued": 0,
+            "config": [],
+            "commands": []
+        })
     }
 
     pub fn view(&self) -> Value {
+        let (activity, turn_stats) = self.turn_summary();
         json!({
             "status": self.status.name(),
+            "activity": activity,
+            "turn_stats": turn_stats,
             "messages": self.messages,
             "permission": self.permission,
             "plan": self.plan,
@@ -823,22 +941,38 @@ mod tests {
         let mut c = chat();
         c.status = Status::Busy;
         c.apply(ChatInput::Event(ChatEvent::Thought("hm".into())));
+        assert_eq!(c.view()["activity"], "Thinking…");
         c.apply(ChatInput::Event(ChatEvent::Text("Hel".into())));
         c.apply(ChatInput::Event(ChatEvent::Text("lo".into())));
+        assert_eq!(c.view()["activity"], "Writing response…");
         c.apply(ChatInput::Event(ChatEvent::ToolCall {
             id: "t1".into(),
             title: "get_guidance".into(),
+            kind: "read".into(),
             status: "pending".into(),
+            input: r#"{"include": "selection"}"#.into(),
+            output: String::new(),
+            locations: vec!["opendesigner/od.toml:1".into()],
         }));
+        assert_eq!(c.view()["activity"], "Running: get_guidance");
+        assert_eq!(c.view()["turn_stats"]["tools_running"], 1);
         c.apply(ChatInput::Event(ChatEvent::ToolUpdate {
             id: "t1".into(),
             title: None,
+            kind: None,
             status: Some("completed".into()),
+            input: None,
+            output: Some("frame hero selected".into()),
+            locations: None,
         }));
         c.apply(ChatInput::Event(ChatEvent::Text("Done.".into())));
         c.apply(ChatInput::Event(ChatEvent::TurnEnded("end_turn".into())));
         let v = c.view();
         assert_eq!(v["status"], "ready");
+        assert_eq!(v["activity"], "");
+        assert_eq!(v["turn_stats"]["tools_total"], 1);
+        assert_eq!(v["turn_stats"]["tools_done"], 1);
+        assert_eq!(v["turn_stats"]["tools_running"], 0);
         let roles: Vec<&str> = v["messages"]
             .as_array()
             .unwrap()
@@ -848,6 +982,47 @@ mod tests {
         assert_eq!(roles, ["thought", "agent", "tool", "agent"]);
         assert_eq!(v["messages"][1]["text"], "Hello");
         assert_eq!(v["messages"][2]["status"], "completed");
+        assert_eq!(v["messages"][2]["kind"], "read");
+        assert!(
+            v["messages"][2]["input"]
+                .as_str()
+                .unwrap()
+                .contains("selection")
+        );
+        assert_eq!(v["messages"][2]["output"], "frame hero selected");
+        assert_eq!(v["messages"][2]["locations"][0], "opendesigner/od.toml:1");
+    }
+
+    #[test]
+    fn tool_update_without_prior_call_adds_an_action_card_and_updates_later() {
+        let mut c = chat();
+        c.push(json!({"role": "user", "text": "go"}));
+        c.status = Status::Busy;
+        c.apply(ChatInput::Event(ChatEvent::ToolUpdate {
+            id: "u1".into(),
+            title: Some("Read file".into()),
+            kind: Some("read".into()),
+            status: Some("in_progress".into()),
+            input: Some("SKILL.md".into()),
+            output: None,
+            locations: Some(vec!["SKILL.md".into()]),
+        }));
+        assert_eq!(c.view()["activity"], "Running: Read file");
+        c.apply(ChatInput::Event(ChatEvent::ToolUpdate {
+            id: "u1".into(),
+            title: None,
+            kind: None,
+            status: Some("completed".into()),
+            input: None,
+            output: Some("ok".into()),
+            locations: None,
+        }));
+        let msg = &c.view()["messages"][1];
+        assert_eq!(msg["title"], "Read file");
+        assert_eq!(msg["input"], "SKILL.md");
+        assert_eq!(msg["output"], "ok");
+        assert_eq!(msg["locations"][0], "SKILL.md");
+        assert_eq!(c.view()["turn_stats"]["tools_done"], 1);
     }
 
     #[test]

@@ -111,10 +111,24 @@ async fn a_turn_streams_asks_permission_refuses_files_and_ends() {
         match next(&mut rx).await {
             ChatEvent::Text(t) => text.push_str(&t),
             ChatEvent::Thought(t) => saw.push(format!("thought:{t}")),
-            ChatEvent::ToolCall { id, title, status } => {
+            ChatEvent::ToolCall {
+                id,
+                title,
+                kind,
+                status,
+                input,
+                locations,
+                ..
+            } => {
+                assert_eq!(kind, "read");
+                assert!(input.contains("selection"), "{input}");
+                assert_eq!(locations, ["opendesigner/od.toml:1"]);
                 saw.push(format!("call:{id}:{title}:{status}"))
             }
-            ChatEvent::ToolUpdate { id, status, .. } => {
+            ChatEvent::ToolUpdate {
+                id, status, output, ..
+            } => {
+                assert_eq!(output.as_deref(), Some("frame hero selected"));
                 saw.push(format!("update:{id}:{}", status.unwrap()))
             }
             ChatEvent::Plan(entries) => {

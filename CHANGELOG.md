@@ -8,6 +8,15 @@ All notable changes to OpenDesigner are documented here.
 
 ## Unreleased
 
+### feat(agent,app): rich ACP activity trace, expandable tool cards, and thinking cards
+
+**Area:** `feat(agent)`, `feat(app)`, `docs(wiki)`
+
+- **Full ACP tool-call details (`od_agent::acp`, `opendesigner-app`).** Extended `ChatEvent::ToolCall` and `ChatEvent::ToolUpdate` to capture `kind`, `rawInput`, `content`/`rawOutput` (including `diff` and `terminal` blocks), and `locations` (bounded to 4,000 chars and 20 locations). Added `turn_summary()` to `Chat` so the header displays live turn activity (`Thinking…`, `Running: <tool>`, `Writing response…`) and completed/total action counts.
+- **Chat panel UI (`ChatPanel.qml`).** Wrapped the narrow chat header so **Cancel**, **Always allow**, and **Disconnect** no longer overlap the live status line; styled thinking chunks into collapsible cards; and turned tool calls into cards with a running spinner, kind badge, one-line preview, and expandable **Locations** / **Input** / **Output** drawers (expanded automatically on failures), while preserving scroll position when scrolled up.
+
+**Verified on Windows 11 x64 (MSVC 2022 + Qt 6.8.3):** `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo clippy -p opendesigner-app --all-targets --locked -- -D warnings`, `od_agent::acp` unit and integration tests (against `mock_acp_agent`), and `opendesigner-app` unit tests + `SelfTest.qml`. **Not verified:** live UI layout against an extended streaming ACP turn in the desktop window (visually checked against existing `SelfTest.qml` offscreen run).
+
 ### fix(app,agent,cli,code): Windows build, tests, `file:///` URLs, and desktop UX
 
 **Area:** `fix(app)`, `fix(agent)`, `fix(cli)`, `fix(code)`
