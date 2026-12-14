@@ -8,6 +8,13 @@ All notable changes to OpenDesigner are documented here.
 
 ## Unreleased
 
+### fix(agent,app): support string JSON-RPC permission IDs and `args` tool input in ACP
+
+**Area:** `fix(agent)`, `fix(app)`
+
+- **String JSON-RPC request IDs (`od_agent::acp`, `opendesigner-app`).** Replaced `u64`-only request id parsing on incoming agent-to-client requests with `RpcId` (`Int(u64)` / `Str(String)`), so ACP agents such as Antigravity CLI (`agy acp`) that send `"id": "1"` on `session/request_permission` or unsupported requests receive proper prompt UI, `Always allow` auto-replies, and `-32601` replies instead of hanging.
+- **Tool `args` fallback (`od_agent::acp`).** Populated `ChatEvent::ToolCall` / `ToolUpdate` input from `args` when `rawInput` is absent.
+
 ### fix(app): prevent stale ACP session events from disconnecting a new chat session
 
 **Area:** `fix(app)`

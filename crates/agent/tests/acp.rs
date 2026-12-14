@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use od_agent::acp::{AcpSession, AgentCommand, ChatEvent, McpEndpoint};
+use od_agent::acp::{AcpSession, AgentCommand, ChatEvent, McpEndpoint, RpcId};
 use od_agent::mcp_servers::{EnvVar, McpServer};
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -146,7 +146,7 @@ async fn a_turn_streams_asks_permission_refuses_files_and_ends() {
                 title,
                 options,
             } => {
-                assert_eq!(request, 900);
+                assert_eq!(request, RpcId::Int(900));
                 assert_eq!(title, "Run a command");
                 assert_eq!(options.len(), 2);
                 assert_eq!(options[0].kind, "allow_once");

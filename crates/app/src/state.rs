@@ -1734,7 +1734,7 @@ impl EditorState {
 
     /// Answers the agent's permission request; an empty `option` cancels it.
     pub fn chat_answer(&mut self, request: &str, option: &str) -> Res<()> {
-        let request: u64 = request.parse().map_err(|_| "bad request id".to_string())?;
+        let request = od_agent::acp::RpcId::decode(request)?;
         let chat = self.chat.as_mut().ok_or("start the chat first")?;
         chat.answer(request, (!option.is_empty()).then_some(option))
     }

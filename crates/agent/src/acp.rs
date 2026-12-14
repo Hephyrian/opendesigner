@@ -55,6 +55,45 @@ pub struct McpEndpoint {
     pub token: String,
 }
 
+/// A JSON-RPC 2.0 request id (either an integer or a string), preserved verbatim in replies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RpcId {
+    Int(u64),
+    Str(String),
+}
+
+impl RpcId {
+    pub fn from_json(v: &Value) -> Option<Self> {
+        v.as_u64()
+            .map(Self::Int)
+            .or_else(|| v.as_str().map(|s| Self::Str(s.to_string())))
+    }
+
+    pub fn to_json(&self) -> Value {
+        match self {
+            Self::Int(n) => json!(n),
+            Self::Str(s) => json!(s),
+        }
+    }
+
+    /// Encodes into a single string without losing the integer-vs-string distinction (`7` -> `"7"`, `"1"` -> `"\"1\""`).
+    pub fn encode(&self) -> String {
+        self.to_json().to_string()
+    }
+
+    pub fn decode(s: &str) -> Result<Self, String> {
+        if let Ok(v) = serde_json::from_str::<Value>(s) {
+            if let Some(id) = Self::from_json(&v) {
+                return Ok(id);
+            }
+        }
+        if !s.is_empty() {
+            return Ok(Self::Str(s.to_string()));
+        }
+        Err("bad request id".into())
+    }
+}
+
 /// One choice offered with a permission request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionOption {
@@ -141,7 +180,7 @@ pub enum ChatEvent {
     /// The agent's whole plan as it stands; each one replaces the last.
     Plan(Vec<PlanEntry>),
     Permission {
-        request: u64,
+        request: RpcId,
         title: String,
         options: Vec<PermissionOption>,
     },
@@ -396,7 +435,9 @@ fn event_for(update: &Value) -> Option<ChatEvent> {
             title: update["title"].as_str().unwrap_or("tool call").to_string(),
             kind: update["kind"].as_str().unwrap_or("").to_string(),
             status: update["status"].as_str().unwrap_or("pending").to_string(),
-            input: format_raw(&update["rawInput"]).unwrap_or_default(),
+            input: format_raw(&update["rawInput"])
+                .or_else(|| format_raw(&update["args"]))
+                .unwrap_or_default(),
             output: format_tool_output(update).unwrap_or_default(),
             locations: locations_of(update).unwrap_or_default(),
         }),
@@ -405,7 +446,7 @@ fn event_for(update: &Value) -> Option<ChatEvent> {
             title: update["title"].as_str().map(str::to_string),
             kind: update["kind"].as_str().map(str::to_string),
             status: update["status"].as_str().map(str::to_string),
-            input: format_raw(&update["rawInput"]),
+            input: format_raw(&update["rawInput"]).or_else(|| format_raw(&update["args"])),
             output: format_tool_output(update),
             locations: locations_of(update),
         }),
@@ -451,7 +492,7 @@ fn event_for(update: &Value) -> Option<ChatEvent> {
     }
 }
 
-fn permission_event(id: u64, params: &Value) -> ChatEvent {
+fn permission_event(id: RpcId, params: &Value) -> ChatEvent {
     let options = params["options"]
         .as_array()
         .map(|list| {
@@ -753,12 +794,13 @@ impl AcpSession {
     }
 
     /// Answers a permission request: the option the user picked, or `None` to cancel.
-    pub fn answer_permission(&self, request: u64, option: Option<&str>) {
+    pub fn answer_permission(&self, request: RpcId, option: Option<&str>) {
         let outcome = match option {
             Some(id) => json!({"outcome": "selected", "optionId": id}),
             None => json!({"outcome": "cancelled"}),
         };
-        let line = json!({"jsonrpc": "2.0", "id": request, "result": {"outcome": outcome}});
+        let line =
+            json!({"jsonrpc": "2.0", "id": request.to_json(), "result": {"outcome": outcome}});
         let _ = self.out.send(line.to_string());
     }
 
@@ -835,10 +877,10 @@ fn handle_message(
     out: &mpsc::UnboundedSender<String>,
     events: &mpsc::UnboundedSender<ChatEvent>,
 ) {
-    let id = message["id"].as_u64();
+    let id = RpcId::from_json(&message["id"]);
     match (message["method"].as_str(), id) {
         // a response to one of our requests
-        (None, Some(id)) => {
+        (None, Some(RpcId::Int(id))) => {
             let result = if message["error"].is_null() {
                 Ok(message["result"].clone())
             } else {
@@ -860,7 +902,7 @@ fn handle_message(
         }
         // a request we do not serve (files, terminals): no such capability was declared
         (Some(_), Some(id)) => {
-            let reply = json!({"jsonrpc": "2.0", "id": id,
+            let reply = json!({"jsonrpc": "2.0", "id": id.to_json(),
                                "error": {"code": -32601, "message": "method not supported by this client"}});
             let _ = out.send(reply.to_string());
         }
@@ -938,5 +980,67 @@ mod tests {
         let output = output.expect("rawOutput fallback");
         assert!(output.contains("\"exitCode\": 0"));
         assert!(output.contains("\"stdout\": \"ok\""));
+    }
+
+    #[test]
+    fn rpc_id_round_trips_distinct_int_and_string_ids() {
+        let int_id = RpcId::Int(7);
+        let str_id = RpcId::Str("1".into());
+        assert_eq!(int_id.encode(), "7");
+        assert_eq!(str_id.encode(), "\"1\"");
+        assert_eq!(RpcId::decode(&int_id.encode()).unwrap(), int_id);
+        assert_eq!(RpcId::decode(&str_id.encode()).unwrap(), str_id);
+    }
+
+    #[test]
+    fn handle_message_accepts_string_ids_for_permissions_and_unsupported_methods() {
+        let pending: Pending = Arc::default();
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+
+        let perm = json!({
+            "jsonrpc": "2.0",
+            "id": "1",
+            "method": "session/request_permission",
+            "params": {
+                "toolCall": {"title": "File SKILL.md"},
+                "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
+            }
+        });
+        handle_message(&perm, &pending, &out_tx, &ev_tx);
+        match ev_rx.try_recv().expect("permission event") {
+            ChatEvent::Permission { request, title, .. } => {
+                assert_eq!(request, RpcId::Str("1".into()));
+                assert_eq!(title, "File SKILL.md");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let unsupported = json!({
+            "jsonrpc": "2.0",
+            "id": "req-9",
+            "method": "fs/read_text_file",
+            "params": {"path": "foo"}
+        });
+        handle_message(&unsupported, &pending, &out_tx, &ev_tx);
+        let reply: Value = serde_json::from_str(&out_rx.try_recv().expect("rpc reply")).unwrap();
+        assert_eq!(reply["id"], json!("req-9"));
+        assert_eq!(reply["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn tool_call_falls_back_to_args_when_raw_input_is_missing() {
+        let update = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_1",
+            "title": "File SKILL.md",
+            "kind": "read",
+            "status": "in_progress",
+            "args": {"Path": "SKILL.md", "StartLine": 1}
+        });
+        let Some(ChatEvent::ToolCall { input, .. }) = event_for(&update) else {
+            panic!("expected ToolCall");
+        };
+        assert!(input.contains("\"Path\": \"SKILL.md\""), "{input}");
     }
 }

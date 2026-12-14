@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use od_agent::acp::{AcpSession, AgentCommand, ChatEvent, McpEndpoint};
+use od_agent::acp::{AcpSession, AgentCommand, ChatEvent, McpEndpoint, RpcId};
 use od_agent::mcp_servers::McpServer;
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
@@ -472,7 +472,7 @@ impl Chat {
     }
 
     /// Answers the pending permission request with `option` (`None` cancels it).
-    pub fn answer(&mut self, request: u64, option: Option<&str>) -> Result<(), String> {
+    pub fn answer(&mut self, request: RpcId, option: Option<&str>) -> Result<(), String> {
         let session = self.session.as_ref().ok_or("the chat is not connected")?;
         session.answer_permission(request, option);
         self.permission = None;
@@ -512,7 +512,7 @@ impl Chat {
         self.auto_allow = on;
         if on {
             if let Some(p) = self.permission.clone() {
-                let request = p["request"].as_str().and_then(|r| r.parse::<u64>().ok());
+                let request = p["request"].as_str().and_then(|r| RpcId::decode(r).ok());
                 let option = best_allow(p["options"].as_array());
                 if let (Some(request), Some(option), Some(session)) =
                     (request, option, self.session.as_ref())
@@ -686,7 +686,7 @@ impl Chat {
                     }
                 }
                 self.permission = Some(json!({
-                    "request": request.to_string(), "title": title, "options": options,
+                    "request": request.encode(), "title": title, "options": options,
                 }));
             }
             ChatEvent::TurnEnded(reason) => {
@@ -1095,7 +1095,7 @@ mod tests {
         c.apply(ChatInput::event(
             c.generation,
             ChatEvent::Permission {
-                request: 7,
+                request: RpcId::Int(7),
                 title: "Run a command".into(),
                 options: vec![PermissionOption {
                     id: "yes".into(),
@@ -1207,6 +1207,30 @@ mod tests {
         c.apply(ChatInput::started(old_gen, Err("late failure".into())));
         assert_eq!(c.view()["status"], "off");
         assert!(c.view()["messages"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn string_permission_id_encodes_with_type_and_decodes_back() {
+        let mut c = chat();
+        c.status = Status::Busy;
+        c.apply(ChatInput::event(
+            c.generation,
+            ChatEvent::Permission {
+                request: RpcId::Str("1".into()),
+                title: "Read SKILL.md".into(),
+                options: vec![PermissionOption {
+                    id: "allow".into(),
+                    name: "Allow".into(),
+                    kind: "allow_once".into(),
+                }],
+            },
+        ));
+        let encoded = c.view()["permission"]["request"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(encoded, "\"1\"");
+        assert_eq!(RpcId::decode(&encoded).unwrap(), RpcId::Str("1".into()));
     }
 
     #[test]
