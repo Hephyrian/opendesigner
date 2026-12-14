@@ -43,6 +43,31 @@ pub type ChatHook = Arc<dyn Fn(ChatInput) + Send + Sync>;
 
 const MAX_MESSAGES: usize = 400;
 
+fn take_next_wanted(
+    wanted: &mut Vec<(String, String)>,
+    config: &[od_agent::acp::ConfigOption],
+) -> Vec<(String, String)> {
+    if wanted.is_empty() || config.is_empty() {
+        return Vec::new();
+    }
+    if let Some(pos) = wanted.iter().position(|(cat, _)| cat == "model") {
+        let (_, value) = wanted.remove(pos);
+        if let Some(o) = config.iter().find(|o| o.category == "model") {
+            if o.current != value && o.choices.iter().any(|c| c.value == value) {
+                return vec![(o.id.clone(), value)];
+            }
+        }
+    }
+    std::mem::take(wanted)
+        .into_iter()
+        .filter_map(|(cat, value)| {
+            let o = config.iter().find(|o| o.category == cat)?;
+            (o.current != value && o.choices.iter().any(|c| c.value == value))
+                .then(|| (o.id.clone(), value))
+        })
+        .collect()
+}
+
 /// What every in-app session starts with, so the quality bar applies whether or not the agent
 /// has the skill installed (`od_agent::playbook`).
 fn preamble(servers: &[McpServer]) -> String {
@@ -388,28 +413,14 @@ impl Chat {
     }
 
     fn apply_wanted(&mut self) {
-        if self.session.is_none() || self.wanted.is_empty() {
+        if self.session.is_none() || self.wanted.is_empty() || self.config.is_empty() {
             return;
         }
-        let todo: Vec<(String, String)> = self
-            .wanted
-            .iter()
-            .filter_map(|(cat, value)| {
-                let o = self.config.iter().find(|o| &o.category == cat)?;
-                o.choices
-                    .iter()
-                    .any(|c| &c.value == value)
-                    .then(|| (o.id.clone(), value.clone()))
-            })
-            .collect();
+        let todo = take_next_wanted(&mut self.wanted, &self.config);
         for (id, value) in todo {
             if let Err(e) = self.set_config(&id, &value) {
                 self.push(json!({"role": "error", "text": e}));
             }
-        }
-        // once the agent has told us what it offers, what it does not offer is dropped
-        if !self.config.is_empty() {
-            self.wanted.clear();
         }
     }
 
@@ -715,6 +726,7 @@ impl Chat {
                 if let Some(o) = self.config.iter_mut().find(|o| o.id == id) {
                     o.current = value;
                 }
+                self.apply_wanted();
             }
             ChatEvent::Commands(list) => self.commands = list,
             ChatEvent::Notice {
@@ -1237,5 +1249,59 @@ mod tests {
     fn a_setting_cannot_be_changed_when_the_chat_is_not_connected() {
         let mut chat = Chat::new().unwrap();
         assert!(chat.set_config("model", "other").is_err());
+    }
+
+    #[test]
+    fn wanted_applies_model_before_effort_and_skips_unoffered_effort() {
+        use od_agent::acp::{ConfigChoice, ConfigOption, ConfigVia};
+        let choice = |v: &str| ConfigChoice {
+            value: v.into(),
+            name: v.into(),
+            description: String::new(),
+        };
+        let model_opt = |cur: &str| ConfigOption {
+            id: "model".into(),
+            name: "Model".into(),
+            category: "model".into(),
+            current: cur.into(),
+            choices: vec![choice("neon"), choice("orch")],
+            via: ConfigVia::Option,
+        };
+        let effort_opt = ConfigOption {
+            id: "thought_level".into(),
+            name: "Thinking Level".into(),
+            category: "thought_level".into(),
+            current: "low".into(),
+            choices: vec![choice("low"), choice("high")],
+            via: ConfigVia::Option,
+        };
+
+        // switching to a model that does not offer `thought_level` drops effort on the next step
+        let mut wanted = vec![
+            ("model".into(), "orch".into()),
+            ("thought_level".into(), "high".into()),
+        ];
+        assert_eq!(
+            take_next_wanted(&mut wanted, &[model_opt("neon"), effort_opt.clone()]),
+            vec![("model".into(), "orch".into())]
+        );
+        assert_eq!(wanted, vec![("thought_level".into(), "high".into())]);
+        assert!(take_next_wanted(&mut wanted, &[model_opt("orch")]).is_empty());
+        assert!(wanted.is_empty());
+
+        // switching to a model that keeps `thought_level` applies effort in the second step
+        let mut wanted = vec![
+            ("model".into(), "orch".into()),
+            ("thought_level".into(), "high".into()),
+        ];
+        assert_eq!(
+            take_next_wanted(&mut wanted, &[model_opt("neon"), effort_opt.clone()]),
+            vec![("model".into(), "orch".into())]
+        );
+        assert_eq!(
+            take_next_wanted(&mut wanted, &[model_opt("orch"), effort_opt]),
+            vec![("thought_level".into(), "high".into())]
+        );
+        assert!(wanted.is_empty());
     }
 }

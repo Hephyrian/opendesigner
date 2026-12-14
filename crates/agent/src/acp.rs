@@ -407,12 +407,22 @@ fn format_tool_output(update: &Value) -> Option<String> {
     format_tool_content(&update["content"]).or_else(|| format_raw(&update["rawOutput"]))
 }
 
+fn normalize_location_path(path: &str) -> &str {
+    let trimmed = path.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        &trimmed[1..]
+    } else {
+        trimmed
+    }
+}
+
 fn locations_of(update: &Value) -> Option<Vec<String>> {
     let items = update["locations"].as_array()?;
     let locs: Vec<String> = items
         .iter()
         .filter_map(|loc| {
-            let path = loc["path"].as_str()?.trim();
+            let path = normalize_location_path(loc["path"].as_str()?);
             if path.is_empty() {
                 return None;
             }
@@ -1042,5 +1052,24 @@ mod tests {
             panic!("expected ToolCall");
         };
         assert!(input.contains("\"Path\": \"SKILL.md\""), "{input}");
+    }
+
+    #[test]
+    fn windows_drive_locations_strip_leading_slash_while_posix_paths_stay_intact() {
+        let update = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_1",
+            "locations": [
+                {"path": "/C:/Users/me/SKILL.md"},
+                {"path": "/etc/hosts", "line": 4}
+            ]
+        });
+        let Some(ChatEvent::ToolUpdate { locations, .. }) = event_for(&update) else {
+            panic!("expected ToolUpdate");
+        };
+        assert_eq!(
+            locations.expect("locations"),
+            ["C:/Users/me/SKILL.md", "/etc/hosts:4"]
+        );
     }
 }

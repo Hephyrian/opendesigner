@@ -8,6 +8,15 @@ All notable changes to OpenDesigner are documented here.
 
 ## Unreleased
 
+### feat(agent,app): sequence ACP model before effort, bundle plugin logo, and clean Windows paths
+
+**Area:** `feat(agent)`, `fix(app)`, `docs(wiki)`
+
+- **Sequential model-before-effort config (`crates/app/src/chat.rs`).** Changed `Chat::apply_wanted` to apply the start screen's `model` choice first and wait for the agent's updated `configOptions` (or `ConfigSet`) before applying `thought_level`, skipping effort silently when the chosen model does not offer one (such as `Orchestrator (Neon)` in `agy acp`).
+- **Plugin SVG logo (`od_agent::plugin`).** Bundled `plugins/opendesigner/assets/logo.svg` and referenced it from `.antigravity-plugin/plugin.json` so `agy plugin validate` passes with zero warnings.
+- **Windows tool location cleanup (`od_agent::acp`).** Stripped the leading `/` on `/C:/...` Windows drive paths in ACP `locations` while leaving POSIX paths untouched.
+- **Docs.** Updated `docs/wiki/agent-integration.md` with the Windows 11 x64 Antigravity CLI 1.5.26 (`agy acp` / HTTP MCP / `agy plugin validate`) verification status.
+
 ### fix(agent,app): support string JSON-RPC permission IDs and `args` tool input in ACP
 
 **Area:** `fix(agent)`, `fix(app)`

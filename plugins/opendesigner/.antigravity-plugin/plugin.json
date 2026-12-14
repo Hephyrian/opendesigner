@@ -12,6 +12,7 @@
     "opendesigner"
   ],
   "license": "MPL-2.0",
+  "logo": "assets/logo.svg",
   "name": "opendesigner",
   "repository": "https://github.com/skepjandi/opendesigner",
   "version": "0.0.2"

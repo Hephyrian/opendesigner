@@ -18,6 +18,8 @@ use crate::skill::{self, SKILL_NAME};
 /// Where the plugin lives, relative to the repository root.
 pub const PLUGIN_DIR: &str = "plugins/opendesigner";
 const MARKETPLACE_PATH: &str = ".claude-plugin/marketplace.json";
+const LOGO_PATH: &str = "assets/logo.svg";
+const LOGO_SVG: &str = include_str!("../../../assets/logo.svg");
 const AUTHOR: &str = "OpenDesigner contributors";
 const DESCRIPTION: &str = "Teaches coding agents to design store assets, images and videos in the OpenDesigner editor over MCP. Ships the skill only; connect the editor's MCP server as the README describes.";
 const KEYWORDS: [&str; 5] = ["design", "video", "app-store", "mcp", "opendesigner"];
@@ -69,10 +71,19 @@ fn codex_manifest() -> PluginFile {
 }
 
 fn antigravity_manifest() -> PluginFile {
+    let mut manifest = common();
+    manifest.insert("logo".into(), json!(LOGO_PATH));
     json_file(
         format!("{PLUGIN_DIR}/.antigravity-plugin/plugin.json"),
-        &Value::Object(common()),
+        &Value::Object(manifest),
     )
+}
+
+fn logo_asset() -> PluginFile {
+    PluginFile {
+        path: format!("{PLUGIN_DIR}/{LOGO_PATH}"),
+        contents: LOGO_SVG.replace("\r\n", "\n"),
+    }
 }
 
 fn marketplace() -> PluginFile {
@@ -101,6 +112,7 @@ pub fn generate() -> Vec<PluginFile> {
         claude_manifest(),
         codex_manifest(),
         antigravity_manifest(),
+        logo_asset(),
     ];
     files.extend(skill::generate().into_iter().map(|f| PluginFile {
         path: format!("{}/{}", skill_dir(), f.path),
@@ -222,6 +234,7 @@ mod tests {
         for f in generate() {
             let ok = f.path.starts_with(&format!("{}/", skill_dir()))
                 || f.path.ends_with("plugin.json")
+                || f.path == format!("{PLUGIN_DIR}/{LOGO_PATH}")
                 || f.path == MARKETPLACE_PATH;
             assert!(ok, "unexpected plugin file {}", f.path);
         }
@@ -230,10 +243,16 @@ mod tests {
                 .iter()
                 .any(|f| f.path.ends_with("skills/opendesigner/SKILL.md"))
         );
+        let agy = generate()
+            .into_iter()
+            .find(|f| f.path == "plugins/opendesigner/.antigravity-plugin/plugin.json")
+            .unwrap();
+        let v: Value = serde_json::from_str(&agy.contents).unwrap();
+        assert_eq!(v["logo"], LOGO_PATH);
         assert!(
             generate()
                 .iter()
-                .any(|f| f.path == "plugins/opendesigner/.antigravity-plugin/plugin.json")
+                .any(|f| f.path == format!("{PLUGIN_DIR}/{LOGO_PATH}"))
         );
     }
 
